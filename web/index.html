@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Zone}} — dynamic DNS for {{.Network}}</title>
+<meta name="description" content="Free dynamic DNS hostnames under {{.Zone}} for {{.Network}} users.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231f6feb'/%3E%3Cpath d='M4 11V5m4 6V5m4 6V5' stroke='%23fff' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#f6f4ee; --panel:#fffdf8; --ink:#1b1d21; --dim:#63666d; --line:#d9d4c7;
+  --tone:#1f5fd0; --tone-soft:#dfe8fb; --ok:#1c7c4a; --warn:#a15c00; --code:#f0ece1;
+  --mono:ui-monospace,"SF Mono","Cascadia Mono","JetBrains Mono",Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#101216; --panel:#171a20; --ink:#e7e5df; --dim:#9a9ca3; --line:#2b2f38;
+  --tone:#6ea0ff; --tone-soft:#1b2740; --ok:#5fcf8f; --warn:#e0a44a; --code:#0c0e12;
+}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:860px;margin:0 auto;padding:40px 20px 64px}
+a{color:var(--tone)}
+code,pre,.num,.zone{font-family:var(--mono)}
+header{border-bottom:2px solid var(--ink);padding-bottom:22px;margin-bottom:28px}
+.kicker{font:600 12px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--tone);margin:0 0 14px}
+h1{font:700 clamp(30px,7vw,52px)/1.05 var(--mono);letter-spacing:-.03em;margin:0 0 14px;overflow-wrap:anywhere}
+h1 span{color:var(--tone)}
+.lede{font-size:18px;max-width:58ch;margin:0;color:var(--ink)}
+h2{font:700 13px/1 var(--mono);letter-spacing:.12em;text-transform:uppercase;margin:44px 0 14px;display:flex;align-items:center;gap:12px}
+h2::after{content:"";flex:1;height:1px;background:var(--line)}
+.status{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;font-size:14px;color:var(--dim);margin:0 0 16px}
+.pill{display:inline-flex;align-items:center;gap:7px;font:600 13px/1 var(--mono);padding:6px 10px;border-radius:99px;border:1px solid currentColor}
+.pill::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.pill.ok{color:var(--ok)} .pill.warn{color:var(--warn)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.tile{background:var(--panel);padding:16px 16px 14px}
+.tile .num{font-size:30px;font-weight:700;line-height:1.1;letter-spacing:-.02em}
+.tile .lbl{font-size:13px;color:var(--dim);margin-top:4px}
+figure{margin:16px 0 0;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px}
+figcaption{display:flex;justify-content:space-between;gap:12px;font-size:13px;color:var(--dim);margin-bottom:10px}
+svg.chart{display:block;width:100%;height:auto}
+svg.chart rect{fill:var(--tone)} svg.chart rect.zero{fill:var(--line)}
+.axis{display:flex;justify-content:space-between;font:12px var(--mono);color:var(--dim);margin-top:6px}
+ol.steps{list-style:none;padding:0;margin:0;counter-reset:s}
+ol.steps>li{counter-increment:s;position:relative;padding:0 0 18px 46px}
+ol.steps>li::before{content:counter(s);position:absolute;left:0;top:0;width:30px;height:30px;border-radius:50%;background:var(--tone-soft);color:var(--tone);font:700 14px/30px var(--mono);text-align:center}
+ol.steps p{margin:2px 0 8px}
+pre{background:var(--code);border:1px solid var(--line);border-radius:6px;padding:12px 14px;margin:8px 0 0;font-size:13.5px;line-height:1.5;overflow-x:auto;white-space:pre}
+code{font-size:.92em;background:var(--code);border:1px solid var(--line);border-radius:4px;padding:1px 5px}
+pre code{background:none;border:0;padding:0;font-size:inherit}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px;min-width:0}
+.card h3{font:700 15px/1.3 system-ui,sans-serif;margin:0 0 6px}
+.card p{margin:0 0 6px;font-size:15px;color:var(--dim)}
+table{border-collapse:collapse;width:100%;font-size:14.5px}
+td,th{text-align:left;padding:7px 10px 7px 0;border-bottom:1px solid var(--line);vertical-align:top}
+th{font:600 12px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--dim)}
+td:first-child{font-family:var(--mono);white-space:nowrap}
+ul.rules{padding-left:20px;margin:0} ul.rules li{margin:5px 0}
+footer{margin-top:48px;padding-top:16px;border-top:1px solid var(--line);font-size:13px;color:var(--dim);display:flex;flex-wrap:wrap;gap:6px 18px;justify-content:space-between}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <p class="kicker">{{.Network}} · dynamic DNS</p>
+  <h1><span>you</span>.{{.Zone}}</h1>
+  <p class="lede">A free hostname that follows your connection. Claim a name on IRC, run any dyndns client, and <code>you.{{.Zone}}</code> keeps pointing at your box when your address changes.</p>
+</header>
+
+<h2>Right now</h2>
+<p class="status">
+  {{if .Sync.LastTransfer.IsZero}}<span class="pill warn">waiting for nameservers</span><span>The public nameservers have not fetched the zone since this server last restarted.</span>
+  {{else if .InSync}}<span class="pill ok">in sync</span><span>Public nameservers fetched the current zone {{ago .Sync.LastTransfer}}.</span>
+  {{else}}<span class="pill warn">propagating</span><span>A change is on its way to the public nameservers; last fetch {{ago .Sync.LastTransfer}}.</span>{{end}}
+</p>
+<div class="tiles">
+  <div class="tile"><div class="num">{{.S.Live}}</div><div class="lbl">hostnames live</div></div>
+  <div class="tile"><div class="num">{{.S.WithV4}} <span style="color:var(--dim);font-weight:400">/</span> {{.S.WithV6}}</div><div class="lbl">with IPv4 / IPv6</div></div>
+  <div class="tile"><div class="num">{{.S.Active24h}}</div><div class="lbl">checked in, last 24 h</div></div>
+  <div class="tile"><div class="num">{{.S.Changes24h}}</div><div class="lbl">address changes, last 24 h</div></div>
+</div>
+<figure>
+  <figcaption><span>Address changes per hour, last 48 hours</span><span>{{if .PeakChanges}}busiest hour: {{.PeakChanges}}{{else}}no changes yet{{end}}</span></figcaption>
+  <svg class="chart" viewBox="0 0 480 80" role="img" aria-label="Address changes per hour over the last 48 hours" preserveAspectRatio="none">
+    {{range .Bars}}<rect x="{{.X}}" y="{{.Y}}" width="{{$.BarW}}" height="{{.H}}"{{if le .H 1.0}} class="zero"{{end}}><title>{{.Title}}</title></rect>{{end}}
+  </svg>
+  <div class="axis"><span>48 h ago</span><span>24 h ago</span><span>now</span></div>
+</figure>
+
+<h2>Get a hostname</h2>
+<ol class="steps">
+  <li>
+    <p><strong>Ask the bot.</strong> Connect to {{.Network}} and message <code>{{.Nick}}</code>:</p>
+    <pre><code>/msg {{.Nick}} register mybox</code></pre>
+    <p>It replies with your update token. The token is shown once, so save it.</p>
+  </li>
+  <li>
+    <p><strong>Send your first update.</strong> From the machine the name should point at:</p>
+    <pre><code>curl '{{.URL}}/nic/update?hostname=mybox&amp;password=TOKEN'</code></pre>
+    <p>The reply is <code>good 203.0.113.7</code> when the address was set and <code>nochg</code> when it was already right.</p>
+  </li>
+  <li>
+    <p><strong>Keep it current.</strong> Set up one of the clients below so the update repeats whenever your address changes.</p>
+  </li>
+</ol>
+
+<h2>Clients</h2>
+<div class="cols">
+  <div class="card">
+    <h3>Routers and firewalls</h3>
+    <p>Pick “custom” or “dyndns2” as the provider (OpenWrt, pfSense, OPNsense, FRITZ!Box, UniFi and most others have it).</p>
+    <table>
+      <tr><td>Server</td><td>{{.Host}}</td></tr>
+      <tr><td>Path</td><td>/nic/update</td></tr>
+      <tr><td>Username</td><td>mybox</td></tr>
+      <tr><td>Password</td><td>your token</td></tr>
+      <tr><td>Hostname</td><td>mybox.{{.Zone}}</td></tr>
+    </table>
+  </div>
+  <div class="card">
+    <h3>ddclient</h3>
+    <p>In <code>/etc/ddclient.conf</code>:</p>
+<pre><code>protocol=dyndns2
+use=web, web={{.URL}}/ip
+ssl=yes
+server={{.Host}}
+login=mybox
+password='TOKEN'
+mybox.{{.Zone}}</code></pre>
+  </div>
+  <div class="card">
+    <h3>cron</h3>
+    <p>No client at all, every five minutes:</p>
+<pre><code>*/5 * * * * curl -fsS \
+  -u mybox:TOKEN \
+  {{.URL}}/nic/update \
+  &gt;/dev/null</code></pre>
+    <p>Unchanged addresses cost nothing; the limit is about one update per 30 seconds per name.</p>
+  </div>
+  <div class="card">
+    <h3>IPv4 and IPv6</h3>
+    <p>An update sets the family it arrives over and leaves the other alone. To set both:</p>
+{{if and .HasV4Name .HasV6Name}}<pre><code>curl -u mybox:TOKEN \
+  https://ipv4.{{.Zone}}/nic/update
+curl -u mybox:TOKEN \
+  https://ipv6.{{.Zone}}/nic/update</code></pre>
+{{else}}<pre><code>curl -4 -u mybox:TOKEN {{.URL}}/nic/update
+curl -6 -u mybox:TOKEN {{.URL}}/nic/update</code></pre>
+{{end}}    <p>Or name them: <code>myip=203.0.113.7,2001:db8::7</code>. <code>offline=1</code> removes both records.</p>
+  </div>
+</div>
+
+<h2>Bot commands</h2>
+<table>
+  <tr><th>/msg {{.Nick}} …</th><th>What it does</th></tr>
+  <tr><td>register &lt;name&gt;</td><td>Claim <code>name.{{.Zone}}</code> and receive its token.</td></tr>
+  <tr><td>list</td><td>Your hostnames, their addresses and last update.</td></tr>
+  <tr><td>info &lt;name&gt; &lt;token&gt;</td><td>Current addresses, last update and last change.</td></tr>
+  <tr><td>token &lt;name&gt; &lt;token&gt;</td><td>Replace the token. The old one stops working at once.</td></tr>
+  <tr><td>delete &lt;name&gt; &lt;token&gt;</td><td>Give the name up.</td></tr>
+</table>
+
+<h2>House rules</h2>
+<ul class="rules">
+  <li>Names are 3–32 letters, digits or hyphens. Up to {{.MaxHosts}} per person.</li>
+  <li>A name that receives no update for {{.Expire}} days is released for someone else.</li>
+  <li>Records are A and AAAA with a {{.TTL}}-second TTL. A change usually reaches the public nameservers within a few minutes.</li>
+  <li>Public addresses only. Private and loopback ranges are refused.</li>
+  <li>Your token is the only key to your name. Lost it? Ask an operator on {{.Network}}.</li>
+  <li>No phishing, malware or impersonation. Operators remove names that cause trouble.</li>
+</ul>
+
+<footer>
+  <span>zone serial <span class="num">{{.S.Serial}}</span> · last change {{ago .S.LastChange}} · {{.S.Hosts}} names registered</span>
+  <span><a href="/api/stats">stats as JSON</a> · <a href="/ip">what is my IP</a></span>
+</footer>
+</main>
+</body>
+</html>

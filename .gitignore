@@ -1,0 +1,11 @@
+# build output
+/dyn2600
+
+# live config and data: hold secrets
+config.toml
+config.rodent.toml
+*.db
+*.db-wal
+*.db-shm
+build.log
+.DS_Store
