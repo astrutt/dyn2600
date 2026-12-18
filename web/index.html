@@ -70,7 +70,7 @@ footer{margin-top:48px;padding-top:16px;border-top:1px solid var(--line);font-si
 
 <h2>Right now</h2>
 <p class="status">
-  {{if .Sync.LastTransfer.IsZero}}<span class="pill warn">waiting for nameservers</span><span>The public nameservers have not fetched the zone since this server last restarted.</span>
+  {{if .Sync.LastTransfer.IsZero}}<span class="pill warn">waiting for nameservers</span><span>The public nameservers have not fetched the zone yet.</span>
   {{else if .InSync}}<span class="pill ok">in sync</span><span>Public nameservers fetched the current zone {{ago .Sync.LastTransfer}}.</span>
   {{else}}<span class="pill warn">propagating</span><span>A change is on its way to the public nameservers; last fetch {{ago .Sync.LastTransfer}}.</span>{{end}}
 </p>

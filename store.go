@@ -8,6 +8,7 @@ import (
 	"encoding/base32"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -137,6 +138,28 @@ func (s *Store) Serial() (uint32, error) {
 
 // bump advances the serial: at least +1, and never behind the clock, so a
 // restored backup still moves forward.
+// SetLastTransfer records the most recent zone transfer to a secondary, so
+// the status page still knows about it after a restart.
+func (s *Store) SetLastTransfer(serial uint32, at time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO meta(k,v) VALUES('last_transfer',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`,
+		fmt.Sprintf("%d %d", serial, at.Unix()))
+	return err
+}
+
+// LastTransfer returns what SetLastTransfer stored; the time is zero if no
+// transfer has ever been recorded.
+func (s *Store) LastTransfer() (serial uint32, at time.Time) {
+	var v string
+	if err := s.db.QueryRow(`SELECT v FROM meta WHERE k='last_transfer'`).Scan(&v); err != nil {
+		return 0, time.Time{}
+	}
+	var unix int64
+	if _, err := fmt.Sscanf(v, "%d %d", &serial, &unix); err != nil || unix <= 0 {
+		return 0, time.Time{}
+	}
+	return serial, time.Unix(unix, 0)
+}
+
 func (s *Store) bump(tx *sql.Tx) error {
 	old, _, err := readSerial(tx)
 	if err != nil {

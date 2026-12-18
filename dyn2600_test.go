@@ -352,6 +352,16 @@ func TestDNS(t *testing.T) {
 		t.Errorf("status after transfer: %+v", st)
 	}
 
+	// A restart must not forget the transfer: a new server on the same
+	// database starts out knowing it.
+	d2, err := NewDNSServer(c, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := d2.Status(); st.LastTransfer.IsZero() || st.LastTransferSerial != rrs[0].(*dns.SOA).Serial {
+		t.Errorf("status after restart: %+v", st)
+	}
+
 	// A big zone must still transfer (many envelopes).
 	for i := 0; i < 2500; i++ {
 		tk, err := s.Register(fmt.Sprintf("bulk%04d", i), "n", "", "", "", 0)

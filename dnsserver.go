@@ -35,6 +35,7 @@ type DNSServer struct {
 func NewDNSServer(cfg *Config, store *Store) (*DNSServer, error) {
 	d := &DNSServer{cfg: cfg, store: store, zone: cfg.Zone.Name, static: map[string][]dns.RR{}}
 	d.allow, _ = parsePrefixes(cfg.DNS.AllowTransfer)
+	d.lastXferSer, d.lastXfer = store.LastTransfer()
 	for _, ns := range cfg.Zone.Nameservers {
 		d.addStatic(&dns.NS{
 			Hdr: dns.RR_Header{Name: d.zone, Rrtype: dns.TypeNS, Class: dns.ClassINET, Ttl: 86400},
@@ -318,6 +319,9 @@ func (d *DNSServer) transfer(w dns.ResponseWriter, r *dns.Msg) {
 	d.mu.Lock()
 	d.lastXfer, d.lastXferPeer, d.lastXferSer = time.Now(), peer, soa.Serial
 	d.mu.Unlock()
+	if err := d.store.SetLastTransfer(soa.Serial, time.Now()); err != nil {
+		log.Printf("dns: could not record transfer: %v", err)
+	}
 	log.Printf("dns: transferred serial %d (%d records) to %s", soa.Serial, len(rrs)-1, peer)
 }
 
