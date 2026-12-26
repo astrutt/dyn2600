@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/miekg/dns"
@@ -61,6 +62,32 @@ type IRCConfig struct {
 	Channels []string `toml:"channels"`
 	Perform  []string `toml:"perform"`
 	Admins   []string `toml:"admins"`
+	// RequireAccount limits "register" to people identified with NickServ.
+	RequireAccount bool `toml:"require_account"`
+	// Colors turns mIRC colours on (the default) or off everywhere. The
+	// unicode symbols stay either way.
+	Colors *bool        `toml:"colors"`
+	Social SocialConfig `toml:"social"`
+}
+
+// SocialConfig is what the bot does in channels beyond answering "!dyn".
+// All of it is off unless Enabled is set.
+type SocialConfig struct {
+	Enabled        bool     `toml:"enabled"`
+	Channels       []string `toml:"channels"`         // subset of irc.channels; empty = all
+	Greet          *bool    `toml:"greet"`            // welcome each nick once, ever
+	Greetings      []string `toml:"greetings"`        // rotated; empty = built in
+	GreetIgnore    []string `toml:"greet_ignore"`     // nick!user@host globs never greeted
+	AdvertHours    float64  `toml:"advert_hours"`     // negative = never
+	AdvertMinLines int      `toml:"advert_min_lines"` // only after this much conversation
+	Adverts        []string `toml:"adverts"`          // rotated; empty = built in
+	Topic          *bool    `toml:"topic"`            // keep a "[🌐 ...]" segment in the topic
+	TopicHours     float64  `toml:"topic_hours"`      // at most one topic change per this long
+	TopicText      string   `toml:"topic_text"`
+	Announce       *bool    `toml:"announce"`  // new registrations and milestones, as counts
+	DigestAt       string   `toml:"digest_at"` // daily numbers at "HH:MM" UTC, or "off"
+
+	digestMin int // minutes after midnight UTC, -1 = off
 }
 
 type LimitsConfig struct {
@@ -158,6 +185,46 @@ func (c *Config) finish() error {
 	}
 	if i.Enabled && i.Server == "" {
 		return fmt.Errorf("irc.server is required when irc.enabled = true")
+	}
+	yes := true
+	if i.Colors == nil {
+		i.Colors = &yes
+	}
+	s := &i.Social
+	for _, p := range []**bool{&s.Greet, &s.Topic, &s.Announce} {
+		if *p == nil {
+			*p = &yes
+		}
+	}
+	if len(s.Greetings) == 0 {
+		s.Greetings = defaultGreetings
+	}
+	if len(s.Adverts) == 0 {
+		s.Adverts = defaultAdverts
+	}
+	if s.AdvertHours == 0 {
+		s.AdvertHours = 8
+	}
+	if s.AdvertMinLines == 0 {
+		s.AdvertMinLines = 25
+	}
+	if s.TopicHours <= 0 {
+		s.TopicHours = 12
+	}
+	if s.TopicText == "" {
+		s.TopicText = defaultTopicText
+	}
+	switch s.DigestAt {
+	case "":
+		s.digestMin = 17 * 60
+	case "off":
+		s.digestMin = -1
+	default:
+		t, err := time.Parse("15:04", s.DigestAt)
+		if err != nil {
+			return fmt.Errorf(`irc.social.digest_at %q: want "HH:MM" (UTC) or "off"`, s.DigestAt)
+		}
+		s.digestMin = t.Hour()*60 + t.Minute()
 	}
 	if c.Limits.MaxHostsPerUser == 0 {
 		c.Limits.MaxHostsPerUser = 3

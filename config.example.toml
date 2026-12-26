@@ -72,6 +72,47 @@ admins = [
   # "*!*@staff.2600.net",
   # "account:r0d3nt",
 ]
+# Who may register a hostname. false: anyone on the network. true: only
+# people identified with NickServ (WHOIS shows "logged in as" or "has
+# identified for this nick"). Hostnames that already exist are not affected,
+# and admins can always register. Takes effect on restart.
+require_account = false
+# mIRC colours in what the bot says. false keeps the unicode symbols but
+# drops the colour codes. Channels set +c are detected and get plain text.
+colors = true
+
+# What the bot does in channels beyond answering "!dyn" and "!dyn stats".
+# It only ever says what the status page shows: counts, never hostnames,
+# owners or addresses.
+[irc.social]
+enabled = false
+channels = []          # which of irc.channels to be chatty in; empty = all of them
+# Welcome each nick once, ever, a few seconds after it joins. People already
+# in the channel when the bot first arrives are not greeted, and nobody is
+# during a netsplit rejoin.
+greet = true
+greet_ignore = []      # nick!user@host globs never greeted, e.g. "*!*@services.2600.net"
+# A rotating one-line pointer to the service: at most one per advert_hours,
+# and only after advert_min_lines of conversation since the last one, so the
+# bot never talks to an empty room. Negative advert_hours = never.
+advert_hours = 8
+advert_min_lines = 25
+# Keep "[🌐 dyn.2600.chat ▸ 42 live ▸ /msg dyn help]" at the end of the topic.
+# The rest of the topic is left alone. Needs ops (or a channel without +t);
+# if an operator deletes the segment the bot leaves it out until restart.
+topic = true
+topic_hours = 12       # at most one topic change per this long
+topic_text = "{zone} ▸ {live} live ▸ /msg {bot} help"
+# "A new hostname was just claimed" (a count, batched to one line per ten
+# minutes) and round-number milestones.
+announce = true
+# One line of 24-hour numbers a day at this UTC time, or "off".
+digest_at = "17:00"
+# Your own wording, rotated, instead of the built-in lines. Placeholders:
+# {nick} {name} {channel} {zone} {bot} {url} {network} {live} {hosts}
+# Styling: {b} bold, {c} teal, {g} green, {o} amber, {/} back to normal, {>} " ▸ "
+# greetings = ["👋 Welcome to {channel}, {b}{nick}{/}!{>}{c}{name}.{zone}{/} is yours for the asking{>}/msg {bot} help"]
+# adverts = ["🌐 Free hostnames for {network}{>}{c}yourname.{zone}{/}{>}/msg {bot} help"]
 
 [limits]
 max_hosts_per_user = 3

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -25,16 +27,33 @@ type Bot struct {
 	out     chan string
 	pending map[string]*whois // lower-case nick -> WHOIS in flight
 	cmdLim  *limiter
+
+	// channel life (social.go); same goroutine, kept across reconnects
+	clock        func() time.Time
+	chans        map[string]*chanState // lower-case channel
+	chanLim      *limiter              // "!dyn" in a channel
+	topicLen     int
+	stats        Stats
+	statsAt      time.Time
+	lastSlow     time.Time
+	haveHosts    bool
+	lastHosts    int64
+	newHosts     int64
+	lastAnnounce time.Time
+	adIdx        int
+	greetIdx     int
 }
 
 type whois struct {
 	account string
+	regnick bool // 307: identified for this nick, on servers that send no 330
 	started time.Time
-	then    []func(account string)
+	then    []func(account string, identified bool)
 }
 
 func NewBot(cfg *Config, store *Store, reserved map[string]bool) *Bot {
-	return &Bot{cfg: cfg, store: store, reserved: reserved, cmdLim: newLimiter(0.5, 6)}
+	return &Bot{cfg: cfg, store: store, reserved: reserved, cmdLim: newLimiter(0.5, 6),
+		clock: time.Now, chans: map[string]*chanState{}, chanLim: newLimiter(1.0/20, 2), topicLen: 160}
 }
 
 // Run keeps the bot connected until ctx is cancelled.
@@ -78,6 +97,9 @@ func (b *Bot) session(ctx context.Context) error {
 
 	b.nick = c.Nick
 	b.pending = map[string]*whois{}
+	for _, st := range b.chans {
+		st.joined, st.topicKnown, st.greetQ = false, false, nil
+	}
 	b.out = make(chan string, 512)
 	done := make(chan struct{})
 	defer close(done)
@@ -161,6 +183,7 @@ func (b *Bot) session(ctx context.Context) error {
 				pinged = true
 				b.raw("PING :dyn")
 			}
+			b.socialTick(now)
 		}
 	}
 }
@@ -169,9 +192,7 @@ func (b *Bot) session(ctx context.Context) error {
 // can smuggle in a second command.
 func (b *Bot) raw(line string) {
 	line = strings.NewReplacer("\r", " ", "\n", " ", "\x00", "").Replace(line)
-	if len(line) > 480 {
-		line = line[:480]
-	}
+	line = truncate(line, 480)
 	select {
 	case b.out <- line:
 	default:
@@ -180,7 +201,11 @@ func (b *Bot) raw(line string) {
 }
 
 func (b *Bot) notice(nick, format string, a ...any) {
-	b.raw("NOTICE " + nick + " :" + fmt.Sprintf(format, a...))
+	text := fmt.Sprintf(format, a...)
+	if !*b.cfg.IRC.Colors {
+		text = stripFormat(text)
+	}
+	b.raw("NOTICE " + nick + " :" + text)
 }
 
 type ircMsg struct {
@@ -251,11 +276,75 @@ func (b *Bot) handle(m ircMsg) error {
 	case "NICK":
 		if strings.EqualFold(m.nick, b.nick) && len(m.params) > 0 {
 			b.nick = m.params[0]
+		} else {
+			b.onLeave(m.nick, "")
+		}
+	case "005": // server limits
+		for _, p := range m.params {
+			if v, ok := strings.CutPrefix(p, "TOPICLEN="); ok {
+				if n, err := strconv.Atoi(v); err == nil && n > 0 {
+					b.topicLen = n
+				}
+			}
+		}
+	case "JOIN":
+		if len(m.params) > 0 {
+			b.onJoin(m, m.params[0])
+		}
+	case "PART":
+		if len(m.params) > 0 {
+			b.onLeave(m.nick, m.params[0])
+		}
+	case "KICK":
+		if len(m.params) > 1 {
+			b.onLeave(m.params[1], m.params[0])
+		}
+	case "QUIT":
+		b.onLeave(m.nick, "")
+	case "353": // <me> <=|*|@> <channel> :names
+		if len(m.params) >= 4 {
+			b.onNames(m.params[2], m.params[3])
+		}
+	case "332": // <me> <channel> :topic
+		if len(m.params) >= 3 {
+			b.onTopic(m.params[1], m.params[2], "")
+		}
+	case "366": // end of names: no 332 before this means no topic
+		if len(m.params) >= 2 {
+			b.chanFor(m.params[1]).topicKnown = true
+		}
+	case "TOPIC":
+		if len(m.params) >= 1 {
+			topic := ""
+			if len(m.params) > 1 {
+				topic = m.params[1]
+			}
+			b.onTopic(m.params[0], topic, m.nick)
+		}
+	case "482": // <me> <channel> :not channel operator
+		if len(m.params) >= 2 {
+			if st := b.chanFor(m.params[1]); !st.topicDenied {
+				st.topicDenied = true
+				log.Printf("irc: no rights to set the %s topic; give %s ops there or set irc.social.topic = false", st.name, b.nick)
+			}
+		}
+	case "408": // <me> <channel> :no control codes here (+c)
+		if len(m.params) >= 2 && isChannel(m.params[1]) {
+			if st := b.chanFor(m.params[1]); !st.plain {
+				st.plain = true
+				log.Printf("irc: %s refuses colours; using plain text there", st.name)
+			}
 		}
 	case "330": // <me> <nick> <account> :is logged in as
 		if len(m.params) >= 3 {
 			if w := b.pending[strings.ToLower(m.params[1])]; w != nil {
 				w.account = m.params[2]
+			}
+		}
+	case "307": // <me> <nick> :has identified for this nick
+		if len(m.params) >= 2 {
+			if w := b.pending[strings.ToLower(m.params[1])]; w != nil {
+				w.regnick = true
 			}
 		}
 	case "318", "401": // end of WHOIS / no such nick
@@ -267,13 +356,28 @@ func (b *Bot) handle(m ircMsg) error {
 			return nil
 		}
 		target, text := m.params[0], strings.TrimSpace(m.params[1])
-		if strings.HasPrefix(text, "\x01") { // CTCP
+		if strings.HasPrefix(text, "\x01") { // CTCP: only VERSION gets an answer
+			if strings.EqualFold(strings.Trim(text, "\x01 "), "VERSION") && b.cmdLim.take(strings.ToLower(m.host)) {
+				b.raw("NOTICE " + m.nick + " :\x01VERSION " + b.clientVersion() + "\x01")
+			}
 			return nil
 		}
 		if !strings.EqualFold(target, b.nick) {
-			if f := strings.Fields(text); len(f) > 0 && strings.EqualFold(f[0], "!dyn") {
-				b.raw(fmt.Sprintf("PRIVMSG %s :%s: free hostnames under %s — /msg %s help — %s",
-					target, m.nick, strings.TrimSuffix(b.cfg.Zone.Name, "."), b.nick, b.cfg.HTTP.PublicURL))
+			if !isChannel(target) {
+				return nil
+			}
+			st := b.chanFor(target)
+			st.lines++
+			f := strings.Fields(text)
+			if len(f) == 0 || !strings.EqualFold(f[0], "!dyn") || !b.chanLim.take(strings.ToLower(target)) {
+				return nil
+			}
+			if len(f) > 1 && strings.EqualFold(f[1], "stats") {
+				if b.refreshStats(b.clock()) {
+					b.chanSay(st, b.statsLine())
+				}
+			} else {
+				b.chanSay(st, b.fill("🌐 "+m.nick+": free hostnames under {c}{zone}{/}{>}/msg {bot} help{>}{url}", target, ""))
 			}
 			return nil
 		}
@@ -294,10 +398,18 @@ func (b *Bot) handle(m ircMsg) error {
 			b.raw("WHOIS " + m.nick)
 		}
 		if len(w.then) < 4 {
-			w.then = append(w.then, func(account string) { b.command(m, account, fields) })
+			w.then = append(w.then, func(account string, identified bool) { b.command(m, account, identified, fields) })
 		}
 	}
 	return nil
+}
+
+// clientVersion is the CTCP VERSION reply: the service and its version, then
+// the IRC client, which is this program's own (no library), and where it
+// runs.
+func (b *Bot) clientVersion() string {
+	return fmt.Sprintf("dyn2600 %s (built-in IRC client, %s %s/%s) %s",
+		version, runtime.Version(), runtime.GOOS, runtime.GOARCH, b.cfg.HTTP.PublicURL)
 }
 
 func (b *Bot) finishWhois(key string) {
@@ -307,7 +419,7 @@ func (b *Bot) finishWhois(key string) {
 	}
 	delete(b.pending, key)
 	for _, fn := range w.then {
-		fn(w.account)
+		fn(w.account, w.account != "" || w.regnick)
 	}
 }
 
@@ -341,7 +453,7 @@ func when(t int64) string {
 	return time.Unix(t, 0).UTC().Format("2006-01-02 15:04 UTC")
 }
 
-func (b *Bot) command(m ircMsg, account string, f []string) {
+func (b *Bot) command(m ircMsg, account string, identified bool, f []string) {
 	zone := strings.TrimSuffix(b.cfg.Zone.Name, ".")
 	url := b.cfg.HTTP.PublicURL
 	say := func(format string, a ...any) { b.notice(m.nick, format, a...) }
@@ -357,7 +469,7 @@ func (b *Bot) command(m ircMsg, account string, f []string) {
 	name := func() (string, bool) {
 		n, ok := normalizeHost(arg(1), b.cfg.Zone.Name)
 		if !ok {
-			say("That is not a usable name. Use 3-32 letters, digits or hyphens, e.g. mybox")
+			say(markWarn + "That is not a usable name. Use 3-32 letters, digits or hyphens, e.g. mybox")
 		}
 		return n, ok
 	}
@@ -366,7 +478,7 @@ func (b *Bot) command(m ircMsg, account string, f []string) {
 	owns := func(n string) bool {
 		h, err := b.store.Get(n)
 		if err != nil {
-			say("No such host, or it is not yours.")
+			say(markWarn + "No such host, or it is not yours.")
 			return false
 		}
 		// Without a services account a visible host proves little (shared
@@ -374,21 +486,21 @@ func (b *Bot) command(m ircMsg, account string, f []string) {
 		if admin || (account != "" && h.OwnerKey == me) || (arg(2) != "" && b.store.CheckToken(n, arg(2))) {
 			return true
 		}
-		say("No such host, or it is not yours. Add your token: %s %s <token>", strings.ToLower(f[0]), n)
+		say(markWarn+"No such host, or it is not yours. Add your token: %s %s <token>", strings.ToLower(f[0]), n)
 		return false
 	}
 
 	switch strings.ToLower(f[0]) {
 	case "help", "?":
-		say("Dynamic DNS for %s: your own name.%s, pointed at wherever you are.", b.cfg.IRC.Network, zone)
-		say("  register <name>         claim name.%s and get an update token", zone)
-		say("  list                    your hostnames")
-		say("  info <name> <token>     current addresses and last update")
-		say("  token <name> <token>    replace the token (the old one stops working)")
-		say("  delete <name> <token>   give the name up")
-		say("Then point any dyndns client at %s/nic/update — details at %s", url, url)
+		say("🌐 %s%s your own %s, pointed at wherever you are.", bold("Dynamic DNS for "+b.cfg.IRC.Network), fmtSep, teal("name."+zone))
+		say("  %s <name>         claim name.%s and get an update token", teal("register"), zone)
+		say("  %s                    your hostnames", teal("list"))
+		say("  %s <name> <token>     current addresses and last update", teal("info"))
+		say("  %s <name> <token>    replace the token (the old one stops working)", teal("token"))
+		say("  %s <name> <token>   give the name up", teal("delete"))
+		say("📡 Then point any dyndns client at %s/nic/update%sdetails at %s", url, fmtSep, url)
 		if admin {
-			say("Admin: adel <name> | block <name> | unblock <name> | owner <name> | stats")
+			say("🔧 Admin: adel <name> | block <name> | unblock <name> | owner <name> | stats")
 		}
 
 	case "register", "reg", "add", "claim":
@@ -396,8 +508,12 @@ func (b *Bot) command(m ircMsg, account string, f []string) {
 		if !ok {
 			return
 		}
+		if b.cfg.IRC.RequireAccount && !identified && !admin {
+			say(markWarn+"Hostnames are for registered %s nicks. Register or identify with NickServ first (/msg NickServ help), then try again.", b.cfg.IRC.Network)
+			return
+		}
 		if b.reserved[n] {
-			say("%s.%s is reserved. Pick another name.", n, zone)
+			say(markWarn+"%s.%s is reserved. Pick another name.", n, zone)
 			return
 		}
 		max := b.cfg.Limits.MaxHostsPerUser
@@ -407,24 +523,24 @@ func (b *Bot) command(m ircMsg, account string, f []string) {
 		token, err := b.store.Register(n, m.nick, account, m.user+"@"+m.host, me, max)
 		switch {
 		case errors.Is(err, ErrExists), errors.Is(err, ErrBlocked):
-			say("%s.%s is not available. Pick another name.", n, zone)
+			say(markWarn+"%s.%s is not available. Pick another name.", n, zone)
 		case errors.Is(err, ErrLimit):
-			say("You already have %d hostnames, which is the limit. Delete one first (list, delete <name>).", max)
+			say(markWarn+"You already have %d hostnames, which is the limit. Delete one first (list, delete <name>).", max)
 		case err != nil:
 			log.Printf("irc: register %s: %v", n, err)
-			say("Something went wrong on my side. Try again in a minute.")
+			say(markWarn + "Something went wrong on my side. Try again in a minute.")
 		default:
 			log.Printf("irc: %s!%s@%s (account %q) registered %s", m.nick, m.user, m.host, account, n)
-			say("%s.%s is yours. Token: %s", n, zone, token)
-			say("Keep the token secret; it is shown only once. To set your address now:")
+			say(markOK+"%s is yours. Token: %s", teal(n+"."+zone), token)
+			say("🔑 Keep the token secret; it is shown only once. To set your address now:")
 			say("  curl '%s/nic/update?hostname=%s&password=%s'", url, n, token)
-			say("Names that get no update for %d days are released.", b.cfg.Limits.ExpireDays)
+			say("⏳ Names that get no update for %d days are released.", b.cfg.Limits.ExpireDays)
 		}
 
 	case "list", "ls":
 		hosts, err := b.store.ByOwner(me)
 		if err != nil {
-			say("Something went wrong on my side. Try again in a minute.")
+			say(markWarn + "Something went wrong on my side. Try again in a minute.")
 			return
 		}
 		if account == "" { // no account: only names registered as exactly this nick!user@host
@@ -437,11 +553,11 @@ func (b *Bot) command(m ircMsg, account string, f []string) {
 			hosts = mine
 		}
 		if len(hosts) == 0 {
-			say("No hostnames registered from here. (If your nick or host changed, use: info <name> <token>)")
+			say(markWarn + "No hostnames registered from here. (If your nick or host changed, use: info <name> <token>)")
 			return
 		}
 		for _, h := range hosts {
-			say("%s.%s  %s  last update %s", h.Name, zone, addrs(h), when(h.Seen))
+			say("%s%s%s%slast update %s", teal(h.Name+"."+zone), fmtSep, addrs(h), fmtSep, when(h.Seen))
 		}
 
 	case "info", "status", "show":
@@ -450,7 +566,7 @@ func (b *Bot) command(m ircMsg, account string, f []string) {
 			return
 		}
 		h, _ := b.store.Get(n)
-		say("%s.%s  %s  last update %s, last change %s, registered %s", h.Name, zone, addrs(h), when(h.Seen), when(h.Changed), when(h.Created))
+		say("%s%s%s%slast update %s, last change %s, registered %s", teal(h.Name+"."+zone), fmtSep, addrs(h), fmtSep, when(h.Seen), when(h.Changed), when(h.Created))
 
 	case "token", "regen", "rotate":
 		n, ok := name()
@@ -459,10 +575,10 @@ func (b *Bot) command(m ircMsg, account string, f []string) {
 		}
 		token, err := b.store.Rotate(n)
 		if err != nil {
-			say("Something went wrong on my side. Try again in a minute.")
+			say(markWarn + "Something went wrong on my side. Try again in a minute.")
 			return
 		}
-		say("New token for %s.%s: %s  (the old one no longer works)", n, zone, token)
+		say("🔑 New token for %s.%s: %s  (the old one no longer works)", n, zone, token)
 
 	case "delete", "del", "drop", "release":
 		n, ok := name()
@@ -470,21 +586,21 @@ func (b *Bot) command(m ircMsg, account string, f []string) {
 			return
 		}
 		if err := b.store.Delete(n); err != nil {
-			say("Something went wrong on my side. Try again in a minute.")
+			say(markWarn + "Something went wrong on my side. Try again in a minute.")
 			return
 		}
 		log.Printf("irc: %s!%s@%s deleted %s", m.nick, m.user, m.host, n)
-		say("%s.%s is deleted.", n, zone)
+		say(markOK+"%s.%s is deleted.", n, zone)
 
 	case "adel", "block", "unblock", "owner", "stats":
 		if !admin {
-			say("Unknown command. Try: help")
+			say(markWarn + "Unknown command. Try: help")
 			return
 		}
 		b.adminCommand(m, f, say, name)
 
 	default:
-		say("Unknown command. Try: help")
+		say(markWarn + "Unknown command. Try: help")
 	}
 }
 
@@ -497,7 +613,7 @@ func (b *Bot) adminCommand(m ircMsg, f []string, say func(string, ...any), name 
 			say("error: %v", err)
 			return
 		}
-		say("%d registered, %d live (%d v4, %d v6), %d changes and %d check-ins in 24 h, serial %d",
+		say("📊 %d registered, %d live (%d v4, %d v6), %d changes and %d check-ins in 24 h, serial %d",
 			st.Hosts, st.Live, st.WithV4, st.WithV6, st.Changes24h, st.Updates24h, st.Serial)
 		return
 	}

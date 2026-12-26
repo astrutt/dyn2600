@@ -28,6 +28,7 @@ One Go binary, one SQLite file, no other daemons.
 | `dnsserver.go` | Hidden primary: SOA/queries, AXFR with TSIG, NOTIFY |
 | `httpapi.go` | `/nic/update` (dyndns2), status page, `/api/stats`, `/ip`, rate limits |
 | `ircbot.go` | The registration bot |
+| `social.go` | The bot in channels: greetings, adverts, topic, announcements, colours |
 | `web/index.html` | Status page template (embedded in the binary, no JavaScript) |
 | `deploy/` | systemd unit, nginx and Apache vhosts |
 
@@ -109,9 +110,29 @@ CLI changes are picked up by the running service within seconds. IRC admins (see
 
 **Moving servers:** copy the config and database, start the service, change the master IP at HE. HE keeps answering from its copy in the meantime.
 
+## The bot in channels
+
+The bot always answers `!dyn` (a pointer to the service) and `!dyn stats` (the 24-hour numbers) in its channels, at most twice in a row and then once per 20 seconds. With `[irc.social] enabled = true` it also:
+
+| What | When | Example |
+|---|---|---|
+| Greets newcomers | Once per nick, ever, 4 s after the join. Not during a netsplit rejoin, not people already present when the bot first arrived, at most one greeting per 20 s. | `👋 Welcome to #2600, zer0! Free hostnames for 2600net folks ▸ zer0.dyn.2600.chat ▸ /msg dyn help` |
+| Advertises | One rotating line per `advert_hours` (8), and only after `advert_min_lines` (25) of conversation since the last one. | `🏠 Home IP keeps changing? Pin it to a name that follows you ▸ /msg dyn register <name> ▸ https://dyn.2600.chat` |
+| Keeps the topic current | Its own bracketed segment at the end of the topic, at most once per `topic_hours` (12), only when the text changes. | `Welcome to #2600 \| be nice [🌐 dyn.2600.chat ▸ 42 live ▸ /msg dyn help]` |
+| Announces registrations | A count, batched to one line per 10 minutes; round numbers get a milestone line. | `✨ A new hostname was just claimed on dyn.2600.chat ▸ 43 registered ▸ /msg dyn help to get yours` |
+| Posts a daily digest | At `digest_at` UTC (17:00). | `📊 dyn.2600.chat last 24 h ▸ 42 hostnames live ▸ 9 address changes ▸ 1204 check-ins ▁▂▂▃▅█▅▃ ▸ 2 new` |
+
+Each part has its own switch in `[irc.social]`; see `config.example.toml`, which also shows how to replace the built-in wording.
+
+- **Nothing sensitive.** Channel lines carry the same aggregate numbers as the status page. Hostnames, owners and addresses are only ever sent by private notice to the owner or an admin.
+- **Topic rights.** Setting a topic needs ops on a `+t` channel, so register the bot's nick and give it auto-op through ChanServ. Without them the bot logs one line and stops trying. The bot only touches its own `[🌐 ...]` segment, and if an operator removes that segment it stays out until the service restarts.
+- **Version.** The bot answers CTCP VERSION with the dyn2600 version, its IRC client (built in, no library), the Go version and the platform. The same version is in the status page footer, in `/api/stats` and in `dyn2600 version`.
+- **Colours.** mIRC colours plus unicode symbols. `irc.colors = false` drops the colours everywhere; a `+c` channel is detected on the first refused line (which is lost) and gets plain text from then on.
+- **Who has been greeted** is a list of lower-cased nicks in the database (`greeted` table), so restarts do not greet anyone twice.
+
 ## Design decisions worth knowing
 
-- **Who may register.** Anyone who can message the bot on 2600net. Limits are per services account if the network reports one in WHOIS (numeric 330), otherwise per visible host.
+- **Who may register.** Anyone who can message the bot on 2600net, or with `irc.require_account = true` only people identified with NickServ (WHOIS numeric 330 or 307); admins are exempt and existing names are untouched. Limits are per services account if the network reports one in WHOIS (numeric 330), otherwise per visible host.
 - **Who may manage a name.** The token holder. Without services a hostmask proves little (shared shells, web gateways), so `info`, `token` and `delete` need the token unless the caller is logged in to the same account that registered. Lost tokens go through an admin.
 - **Client address.** Taken from the TCP peer, or from `client_ip_header` only when the peer is in `trusted_proxies`. The nginx file overwrites the header rather than appending.
 - **Private addresses** (RFC 1918, loopback, link-local, CGNAT) are refused so the zone cannot be used for DNS-rebinding tricks. `allow_private = true` turns that off.

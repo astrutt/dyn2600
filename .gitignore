@@ -1,5 +1,6 @@
 # build output
 /dyn2600
+/dyn2600.linux
 
 # live config and data: hold secrets
 config.toml

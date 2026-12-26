@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS hosts(
 CREATE INDEX IF NOT EXISTS hosts_owner ON hosts(owner_key);
 CREATE TABLE IF NOT EXISTS blocked(name TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS greeted(nick TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS stats(
   hour          INTEGER PRIMARY KEY,
   updates       INTEGER NOT NULL DEFAULT 0,
@@ -190,6 +191,31 @@ func (s *Store) tx(fn func(*sql.Tx) error) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// ---- greetings ----------------------------------------------------------
+
+// MarkGreeted records that nick has had its welcome. first is true the first
+// time only, so the bot greets each nick once, restarts included.
+func (s *Store) MarkGreeted(nick string) (first bool, err error) {
+	r, err := s.db.Exec(`INSERT OR IGNORE INTO greeted(nick,at) VALUES(?,?)`, strings.ToLower(nick), s.now().Unix())
+	if err != nil {
+		return false, err
+	}
+	n, err := r.RowsAffected()
+	return n == 1, err
+}
+
+// MarkGreetedAll marks a channel's worth of nicks in one transaction.
+func (s *Store) MarkGreetedAll(nicks []string) error {
+	return s.tx(func(tx *sql.Tx) error {
+		for _, n := range nicks {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO greeted(nick,at) VALUES(?,?)`, strings.ToLower(n), s.now().Unix()); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // ---- hosts --------------------------------------------------------------

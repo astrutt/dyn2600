@@ -262,6 +262,7 @@ type bar struct {
 
 type pageData struct {
 	Zone, URL, Host      string
+	Version              string
 	Nick, Network        string
 	IRC                  bool
 	TTL                  uint32
@@ -291,7 +292,7 @@ func (h *HTTPServer) page() (*pageData, error) {
 		Zone: zone, URL: h.cfg.HTTP.PublicURL, Host: strings.TrimPrefix(strings.TrimPrefix(h.cfg.HTTP.PublicURL, "https://"), "http://"),
 		Nick: h.cfg.IRC.Nick, Network: h.cfg.IRC.Network, IRC: h.cfg.IRC.Enabled,
 		TTL: h.cfg.Zone.TTL, MaxHosts: h.cfg.Limits.MaxHostsPerUser, Expire: h.cfg.Limits.ExpireDays,
-		S: st, Generated: time.Now(),
+		S: st, Generated: time.Now(), Version: version,
 	}
 	if h.dns != nil {
 		p.Sync = h.dns.Status()
@@ -348,7 +349,7 @@ func (h *HTTPServer) apiStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]any{
-		"zone": p.Zone, "serial": p.S.Serial,
+		"zone": p.Zone, "version": version, "serial": p.S.Serial,
 		"hosts_registered": p.S.Hosts, "hosts_live": p.S.Live, "hosts_ipv4": p.S.WithV4, "hosts_ipv6": p.S.WithV6,
 		"hosts_active_24h": p.S.Active24h, "checkins_24h": p.S.Updates24h, "changes_24h": p.S.Changes24h,
 		"registrations_24h": p.S.Reg24h, "last_change": p.S.LastChange,

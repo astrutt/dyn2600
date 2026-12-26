@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	"github.com/miekg/dns"
 )
 
@@ -220,7 +221,10 @@ func TestHTTPUpdate(t *testing.T) {
 	if strings.Contains(body, "mybox.dyn.2600.chat</td>") == false || strings.Contains(body, tok) {
 		t.Error("index content wrong or leaks a token")
 	}
-	if code, body := get(t, h, "/api/stats", direct, nil); code != 200 || !strings.Contains(body, `"hosts_registered":1`) {
+	if !strings.Contains(body, `dyn2600 <span class="num">`+version+`</span>`) {
+		t.Error("index footer does not show the version")
+	}
+	if code, body := get(t, h, "/api/stats", direct, nil); code != 200 || !strings.Contains(body, `"hosts_registered":1`) || !strings.Contains(body, `"version":"`+version+`"`) {
 		t.Errorf("api: %d %s", code, body)
 	}
 }
@@ -398,7 +402,7 @@ func (f *fakeIRC) expect(prefix string) string {
 		if err != nil {
 			f.t.Fatalf("waiting for %q: %v", prefix, err)
 		}
-		line = strings.TrimRight(line, "\r\n")
+		line = stripFormat(strings.TrimRight(line, "\r\n"))
 		if strings.HasPrefix(line, "WHOIS ") {
 			nick := strings.TrimPrefix(line, "WHOIS ")
 			if f.account != "" {
@@ -451,12 +455,12 @@ func TestBot(t *testing.T) {
 		t.Errorf("bad name: %s", l)
 	}
 	f.msg(alice, "REGISTER MyBox")
-	line := f.expect("NOTICE alice :mybox.dyn.2600.chat is yours. Token: ")
+	line := f.expect("NOTICE alice :✔ mybox.dyn.2600.chat is yours. Token: ")
 	tok := line[strings.LastIndex(line, " ")+1:]
 	if !s.CheckToken("mybox", tok) {
 		t.Fatalf("token from the bot does not work: %q", tok)
 	}
-	f.expect("NOTICE alice :Names that get no update")
+	f.expect("NOTICE alice :⏳ Names that get no update")
 	if h, _ := s.Get("mybox"); h.OwnerNick != "alice" || h.OwnerMask != "al@home.example" || h.OwnerKey != "h:home.example" {
 		t.Errorf("owner: %+v", h)
 	}
@@ -484,8 +488,8 @@ func TestBot(t *testing.T) {
 	}
 	// The shared host counts toward one limit of 2.
 	f.msg(bob, "register bobbox")
-	f.expect("NOTICE bob :bobbox.dyn.2600.chat is yours")
-	f.expect("NOTICE bob :Names that get no update")
+	f.expect("NOTICE bob :✔ bobbox.dyn.2600.chat is yours")
+	f.expect("NOTICE bob :⏳ Names that get no update")
 	f.msg(bob, "register third")
 	if l := f.expect("NOTICE bob"); !strings.Contains(l, "limit") {
 		t.Errorf("limit: %s", l)
@@ -496,7 +500,7 @@ func TestBot(t *testing.T) {
 		t.Errorf("list: %s", l)
 	}
 	f.msg(alice, "token mybox "+tok)
-	line = f.expect("NOTICE alice :New token for mybox.dyn.2600.chat: ")
+	line = f.expect("NOTICE alice :🔑 New token for mybox.dyn.2600.chat: ")
 	tok2 := strings.Fields(strings.SplitN(line, ": ", 2)[1])[0]
 	if s.CheckToken("mybox", tok) || !s.CheckToken("mybox", tok2) {
 		t.Error("token rotation through the bot failed")
@@ -526,15 +530,395 @@ func TestBot(t *testing.T) {
 	// Services account: ownership follows the account, not the host.
 	f.account = "carol"
 	f.msg("carol!c@one.example", "register carolbox")
-	f.expect("NOTICE carol :carolbox.dyn.2600.chat is yours")
-	f.expect("NOTICE carol :Names that get no update")
+	f.expect("NOTICE carol :✔ carolbox.dyn.2600.chat is yours")
+	f.expect("NOTICE carol :⏳ Names that get no update")
 	f.msg("carol!c@two.example", "delete carolbox")
-	f.expect("NOTICE carol :carolbox.dyn.2600.chat is deleted.")
+	f.expect("NOTICE carol :✔ carolbox.dyn.2600.chat is deleted.")
 
-	// Channel trigger, and CTCP is ignored.
+	// CTCP: VERSION is answered, anything else is ignored.
+	fmt.Fprintf(conn, ":%s PRIVMSG dyn :\x01PING 123\x01\r\n", alice)
 	fmt.Fprintf(conn, ":%s PRIVMSG dyn :\x01VERSION\x01\r\n", alice)
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if l, _ := f.r.ReadString('\n'); !strings.HasPrefix(l, "NOTICE alice :\x01VERSION dyn2600 "+version+" (built-in IRC client, go") ||
+		!strings.HasSuffix(l, " https://dyn.2600.chat\x01\r\n") {
+		t.Errorf("CTCP VERSION: %q", l)
+	}
+	// Channel trigger.
 	fmt.Fprintf(conn, ":%s PRIVMSG #2600 :!dyn\r\n", alice)
 	if l := f.expect("PRIVMSG #2600"); !strings.Contains(l, "/msg dyn help") {
 		t.Errorf("channel trigger: %s", l)
+	}
+}
+
+// socialBot is a bot with no connection: the test feeds it server lines and
+// clock ticks, and reads what it would have sent.
+type socialBot struct {
+	*Bot
+	t   *testing.T
+	s   *Store
+	now time.Time
+}
+
+func newSocialBot(t *testing.T, tweak func(*Config)) *socialBot {
+	t.Helper()
+	c := testConfig(t)
+	c.IRC.Channels = []string{"#2600"}
+	c.IRC.Social.Enabled = true
+	if tweak != nil {
+		tweak(c)
+	}
+	if err := c.finish(); err != nil {
+		t.Fatal(err)
+	}
+	sb := &socialBot{t: t, s: testStore(t, c), now: time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)}
+	sb.Bot = NewBot(c, sb.s, map[string]bool{"www": true})
+	sb.s.now = func() time.Time { return sb.now }
+	sb.clock = func() time.Time { return sb.now }
+	sb.nick, sb.out, sb.pending = "dyn", make(chan string, 64), map[string]*whois{}
+	sb.in(":srv 005 dyn TOPICLEN=120 :are supported", ":dyn!dyn@bot JOIN #2600")
+	return sb
+}
+
+func (sb *socialBot) in(lines ...string) {
+	sb.t.Helper()
+	for _, l := range lines {
+		if err := sb.handle(parseIRC(l)); err != nil {
+			sb.t.Fatal(err)
+		}
+	}
+}
+
+// pass moves the clock forward d, ticking once a second like the session.
+func (sb *socialBot) pass(d time.Duration) {
+	for end := sb.now.Add(d); sb.now.Before(end); {
+		sb.now = sb.now.Add(time.Second)
+		sb.socialTick(sb.now)
+	}
+}
+
+// sent drains what the bot wrote, colours intact.
+func (sb *socialBot) sent() []string {
+	var out []string
+	for {
+		select {
+		case l := <-sb.out:
+			out = append(out, l)
+		default:
+			return out
+		}
+	}
+}
+
+func (sb *socialBot) chatter(n int) {
+	for i := 0; i < n; i++ {
+		sb.in(":alice!al@home.example PRIVMSG #2600 :so anyway")
+	}
+}
+
+func TestFormat(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain ▸ text":                    "plain ▸ text",
+		"\x02bold\x02 \x0310teal\x0f":     "bold teal",
+		"\x034,12both\x03 1\x0f":          "both 1",
+		"\x0304,5 five \x1funder\x1f\x16": " five under",
+		"\x03,not a colour":               ",not a colour",
+	} {
+		if got := stripFormat(in); got != want {
+			t.Errorf("stripFormat(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := truncate("ab▸cd", 4); got != "ab" {
+		t.Errorf("truncate split a character: %q", got)
+	}
+	if got := spark([]int64{0, 1, 5, 10}); got != "▁▂▅█" {
+		t.Errorf("spark: %q", got)
+	}
+	for _, c := range []struct{ prev, cur, want int64 }{{9, 10, 10}, {10, 11, 0}, {24, 51, 50}, {999, 1000, 1000}, {1499, 1502, 1500}, {1502, 1503, 0}} {
+		if got := milestone(c.prev, c.cur); got != c.want {
+			t.Errorf("milestone(%d, %d) = %d, want %d", c.prev, c.cur, got, c.want)
+		}
+	}
+	for _, c := range [][3]string{
+		{"", "x", "[🌐 x]"},
+		{"Welcome to #2600 | be nice", "x", "Welcome to #2600 | be nice [🌐 x]"},
+		{"a [🌐 old ▸ 3 live] | b", "new", "a [🌐 new] | b"},
+		{"a [🌐 cut off", "new", "a [🌐 new]"},
+	} {
+		if got := mergeTopic(c[0], c[1]); got != c[2] {
+			t.Errorf("mergeTopic(%q, %q) = %q, want %q", c[0], c[1], got, c[2])
+		}
+	}
+}
+
+func TestGreet(t *testing.T) {
+	sb := newSocialBot(t, func(c *Config) {
+		no := false
+		c.IRC.Social.GreetIgnore, c.IRC.Social.Topic = []string{"*!*@bots.example"}, &no
+	})
+	sb.in(":srv 353 dyn = #2600 :dyn @oldtimer +Regular", ":srv 366 dyn #2600 :End of /NAMES list.")
+	sb.sent()
+
+	// A newcomer is welcomed once, after a short pause, by name and in colour.
+	sb.in(":newbie!n@home.example JOIN #2600")
+	if got := sb.sent(); len(got) != 0 {
+		t.Fatalf("greeted before the join settled: %q", got)
+	}
+	sb.pass(greetDelay)
+	got := sb.sent()
+	if len(got) != 1 || !strings.HasPrefix(got[0], "PRIVMSG #2600 :👋 Welcome to #2600, \x02newbie\x0f!") ||
+		!strings.Contains(stripFormat(got[0]), "newbie.dyn.2600.chat ▸ /msg dyn help") {
+		t.Fatalf("greeting: %q", got)
+	}
+	sb.in(":newbie!n@home.example PART #2600", ":newbie!n@home.example JOIN #2600")
+	sb.pass(time.Minute)
+	if got := sb.sent(); len(got) != 0 {
+		t.Errorf("greeted twice: %q", got)
+	}
+
+	// Not greeted: people who were here first, ignored masks, people who
+	// left again, and a nick that is no use as a hostname gets "yourname".
+	sb.in(":Regular!r@home.example PART #2600", ":regular!r@home.example JOIN #2600",
+		":helper!h@bots.example JOIN #2600", ":flyby!f@home.example JOIN #2600", ":flyby!f@home.example QUIT :bye")
+	sb.pass(time.Minute)
+	if got := sb.sent(); len(got) != 0 {
+		t.Errorf("should have stayed quiet: %q", got)
+	}
+	sb.in(":[x]!x@home.example JOIN #2600")
+	sb.pass(greetDelay)
+	if got := sb.sent(); len(got) != 1 || !strings.Contains(stripFormat(got[0]), "Hey [x],") || !strings.Contains(got[0], "yourname.dyn.2600.chat") {
+		t.Errorf("odd nick: %q", got)
+	}
+
+	// A netsplit healing brings a crowd back at once: nobody is greeted
+	// then, and they still get their welcome on a quieter day.
+	sb.pass(time.Minute)
+	for _, n := range []string{"s1", "s2", "s3", "s4", "s5"} {
+		sb.in(":" + n + "!u@split.example JOIN #2600")
+	}
+	sb.pass(time.Minute)
+	if got := sb.sent(); len(got) != 0 {
+		t.Errorf("greeted a netsplit: %q", got)
+	}
+	sb.in(":s1!u@split.example QUIT :bye", ":s1!u@split.example JOIN #2600")
+	sb.pass(greetDelay)
+	if got := sb.sent(); len(got) != 1 || !strings.Contains(got[0], "s1") {
+		t.Errorf("after the split: %q", got)
+	}
+
+	// Colours off: the same line, symbols only. A +c channel is noticed.
+	sb.in(":srv 408 dyn #2600 :You cannot use control codes on this channel. Not sent: hi")
+	sb.pass(time.Minute)
+	sb.in(":later!l@home.example JOIN #2600")
+	sb.pass(greetDelay)
+	if got := sb.sent(); len(got) != 1 || got[0] != stripFormat(got[0]) || !strings.Contains(got[0], "▸") {
+		t.Errorf("plain channel: %q", got)
+	}
+}
+
+func TestChannelLife(t *testing.T) {
+	sb := newSocialBot(t, func(c *Config) { c.IRC.Social.DigestAt = "17:00" })
+	sb.in(":srv 332 dyn #2600 :Welcome to #2600 | be nice", ":srv 366 dyn #2600 :End of /NAMES list.")
+	for i := 0; i < 6; i++ {
+		tok, err := sb.s.Register(fmt.Sprintf("box%d", i), "n", "", "u@h", fmt.Sprintf("k%d", i), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v4 := fmt.Sprintf("203.0.113.%d", i+1)
+		if _, _, err := sb.s.Update(fmt.Sprintf("box%d", i), tok, &v4, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Topic: our segment is added to what is there, once.
+	sb.pass(slowTickEvery)
+	want := "TOPIC #2600 :Welcome to #2600 | be nice [🌐 dyn.2600.chat ▸ 6 live ▸ /msg dyn help]"
+	if got := sb.sent(); len(got) != 1 || got[0] != want {
+		t.Fatalf("topic: %q", got)
+	}
+	sb.in(":dyn!dyn@bot " + want)
+
+	// Adverts: none into a silent room, none before the interval, then one,
+	// and the next is a different line.
+	sb.pass(9 * time.Hour) // crosses 17:00 UTC: the digest, which also defers the advert
+	got := sb.sent()
+	if len(got) != 1 || !strings.Contains(stripFormat(got[0]), "📊 dyn.2600.chat last 24 h ▸ 6 hostnames live ▸ 6 address changes ▸ 6 check-ins") ||
+		!strings.Contains(got[0], "▁█") || !strings.Contains(stripFormat(got[0]), "▸ 6 new") {
+		t.Fatalf("digest: %q", got)
+	}
+	sb.chatter(30)
+	sb.pass(time.Hour)
+	if got := sb.sent(); len(got) != 0 {
+		t.Fatalf("advert too soon after the digest: %q", got)
+	}
+	sb.pass(8 * time.Hour)
+	first := sb.sent()
+	if len(first) != 1 || !strings.Contains(first[0], "/msg dyn help") {
+		t.Fatalf("advert: %q", first)
+	}
+	sb.pass(9 * time.Hour)
+	if got := sb.sent(); len(got) != 0 {
+		t.Fatalf("advert with nobody talking: %q", got)
+	}
+	sb.chatter(30)
+	sb.pass(time.Minute)
+	if got := sb.sent(); len(got) != 1 || got[0] == first[0] {
+		t.Fatalf("second advert: %q (first %q)", got, first)
+	}
+
+	// New registrations: a count, never the name; a batch is one line; a
+	// milestone says so.
+	sb.s.Register("secretbox", "n", "", "u@h", "kx", 0)
+	sb.pass(slowTickEvery)
+	got = sb.sent()
+	if len(got) != 1 || !strings.Contains(stripFormat(got[0]), "✨ A new hostname was just claimed on dyn.2600.chat ▸ 7 registered") || strings.Contains(got[0], "secretbox") {
+		t.Fatalf("announce: %q", got)
+	}
+	for _, n := range []string{"m1", "m2", "m3"} {
+		sb.s.Register(n, "n", "", "u@h", "k"+n, 0)
+		sb.pass(slowTickEvery)
+	}
+	if got := sb.sent(); len(got) != 0 {
+		t.Fatalf("announced again inside the gap: %q", got)
+	}
+	sb.pass(announceGap)
+	if got := sb.sent(); len(got) != 1 || !strings.Contains(stripFormat(got[0]), "🎉 dyn.2600.chat just passed 10 hostnames") {
+		t.Fatalf("milestone: %q", got)
+	}
+
+	// The topic follows the count, but no more often than topic_hours.
+	tok, _ := sb.s.Rotate("secretbox")
+	v4 := "203.0.113.77"
+	if _, _, err := sb.s.Update("secretbox", tok, &v4, nil); err != nil {
+		t.Fatal(err)
+	}
+	sb.pass(time.Minute)
+	got = sb.sent()
+	if len(got) != 1 || got[0] != "TOPIC #2600 :Welcome to #2600 | be nice [🌐 dyn.2600.chat ▸ 7 live ▸ /msg dyn help]" {
+		t.Fatalf("topic refresh: %q", got)
+	}
+	sb.in(":dyn!dyn@bot " + got[0])
+	if err := sb.s.Delete("secretbox"); err != nil {
+		t.Fatal(err)
+	}
+	sb.pass(time.Hour)
+	if got := sb.sent(); len(got) != 0 {
+		t.Fatalf("topic changed again too soon: %q", got)
+	}
+
+	// "!dyn stats" answers in the channel; "!dyn" still points the way.
+	sb.in(":alice!al@home.example PRIVMSG #2600 :!dyn stats", ":alice!al@home.example PRIVMSG #2600 :!DYN")
+	got = sb.sent()
+	if len(got) != 2 || !strings.Contains(got[0], "📊") || !strings.Contains(stripFormat(got[1]), "🌐 alice: free hostnames under dyn.2600.chat ▸ /msg dyn help ▸ https://dyn.2600.chat") {
+		t.Fatalf("triggers: %q", got)
+	}
+	sb.in(":alice!al@home.example PRIVMSG #2600 :!dyn")
+	if got := sb.sent(); len(got) != 0 {
+		t.Errorf("trigger is not rate limited: %q", got)
+	}
+
+	// An operator who removes our segment is obeyed.
+	sb.in(":oper!o@staff.2600.net TOPIC #2600 :Welcome to #2600")
+	sb.pass(13 * time.Hour)
+	for _, l := range sb.sent() {
+		if strings.HasPrefix(l, "TOPIC ") {
+			t.Errorf("put the segment back after it was removed: %q", l)
+		}
+	}
+}
+
+func TestTopicLimits(t *testing.T) {
+	sb := newSocialBot(t, nil)
+	sb.in(":srv 332 dyn #2600 :"+strings.Repeat("x", 100), ":srv 366 dyn #2600 :End")
+	sb.pass(time.Minute)
+	if got := sb.sent(); len(got) != 0 {
+		t.Errorf("topic over TOPICLEN: %q", got)
+	}
+
+	// No topic at all, and no ops: one try, then quiet.
+	sb = newSocialBot(t, nil)
+	sb.in(":srv 366 dyn #2600 :End")
+	sb.pass(time.Minute)
+	if got := sb.sent(); len(got) != 1 || got[0] != "TOPIC #2600 :[🌐 dyn.2600.chat ▸ 0 live ▸ /msg dyn help]" {
+		t.Fatalf("empty topic: %q", got)
+	}
+	sb.in(":srv 482 dyn #2600 :You're not channel operator")
+	sb.pass(25 * time.Hour)
+	for _, l := range sb.sent() {
+		if strings.HasPrefix(l, "TOPIC ") {
+			t.Errorf("kept trying without ops: %q", l)
+		}
+	}
+
+	// Everything off by default.
+	sb = newSocialBot(t, func(c *Config) { c.IRC.Social.Enabled = false })
+	sb.in(":srv 366 dyn #2600 :End", ":newbie!n@home.example JOIN #2600")
+	sb.chatter(40)
+	sb.pass(30 * time.Hour)
+	if got := sb.sent(); len(got) != 0 {
+		t.Errorf("social features ran while disabled: %q", got)
+	}
+}
+
+// The shipped example must keep loading, social section included.
+func TestExampleConfig(t *testing.T) {
+	c := &Config{}
+	md, err := toml.DecodeFile("config.example.toml", c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := md.Undecoded(); len(u) > 0 {
+		t.Errorf("keys the program does not know: %v", u)
+	}
+	c.DNS.TSIGSecret = testSecret
+	if err := c.finish(); err != nil {
+		t.Fatal(err)
+	}
+	if s := c.IRC.Social; s.Enabled || !*s.Greet || s.AdvertHours != 8 || s.digestMin != 17*60 || !*c.IRC.Colors {
+		t.Errorf("social defaults: %+v", s)
+	}
+}
+
+func TestRequireAccount(t *testing.T) {
+	sb := newSocialBot(t, func(c *Config) { c.IRC.RequireAccount = true })
+	ask := func(from, nick, name string, whois ...string) string {
+		t.Helper()
+		sb.sent()
+		sb.in(":" + from + " PRIVMSG dyn :register " + name)
+		sb.in(whois...)
+		sb.in(":srv 318 dyn " + nick + " :End of /WHOIS list.")
+		for _, l := range sb.sent() {
+			if strings.HasPrefix(l, "NOTICE "+nick+" :") {
+				return stripFormat(l)
+			}
+		}
+		t.Fatalf("no answer for %s", nick)
+		return ""
+	}
+	if l := ask("anon!a@home.example", "anon", "anonbox"); !strings.Contains(l, "identify with NickServ") {
+		t.Errorf("unidentified user: %s", l)
+	}
+	if _, err := sb.s.Get("anonbox"); err != ErrNotFound {
+		t.Error("unidentified user got a hostname")
+	}
+	if l := ask("carol!c@home.example", "carol", "carolbox", ":srv 330 dyn carol carol :is logged in as"); !strings.Contains(l, "carolbox.dyn.2600.chat is yours") {
+		t.Errorf("logged-in user: %s", l)
+	}
+	if l := ask("dave!d@home.example", "dave", "davebox", ":srv 307 dyn dave :has identified for this nick"); !strings.Contains(l, "davebox.dyn.2600.chat is yours") {
+		t.Errorf("identified nick: %s", l)
+	}
+	if l := ask("oper!o@staff.2600.net", "oper", "operbox"); !strings.Contains(l, "operbox.dyn.2600.chat is yours") {
+		t.Errorf("admin: %s", l)
+	}
+	// Everything but register still works without an account.
+	sb.sent()
+	sb.in(":anon!a@home.example PRIVMSG dyn :help", ":srv 318 dyn anon :End")
+	if got := sb.sent(); len(got) < 5 {
+		t.Errorf("help for an unidentified user: %q", got)
+	}
+
+	// Off by default: anyone may register.
+	sb = newSocialBot(t, nil)
+	if l := ask("anon!a@home.example", "anon", "anonbox"); !strings.Contains(l, "anonbox.dyn.2600.chat is yours") {
+		t.Errorf("switch off: %s", l)
 	}
 }
