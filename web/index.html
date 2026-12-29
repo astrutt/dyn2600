@@ -122,13 +122,20 @@ footer{margin-top:48px;padding-top:16px;border-top:1px solid var(--line);font-si
     <h3>ddclient</h3>
     <p>In <code>/etc/ddclient.conf</code>:</p>
 <pre><code>protocol=dyndns2
-use=web, web={{.URL}}/ip
+use=web, web={{if .HasV4Name}}https://ipv4.{{.Zone}}{{else}}{{.URL}}{{end}}/ip
 ssl=yes
 server={{.Host}}
 login=mybox
 password='TOKEN'
 mybox.{{.Zone}}</code></pre>
-  </div>
+{{if .HasV6Name}}    <p>That sets IPv4. For IPv6, replace the <code>use</code> line. ddclient 3.10 or newer:</p>
+<pre><code>use=web, web=https://ipv6.{{.Zone}}/ip</code></pre>
+    <p>ddclient 3.9, as in Ubuntu 22.04, with your network interface:</p>
+<pre><code>usev6=if, if=eth0</code></pre>
+{{if .HasV4Name}}    <p>Both at once, ddclient 3.11 or newer:</p>
+<pre><code>usev4=webv4, webv4=https://ipv4.{{.Zone}}/ip
+usev6=webv6, webv6=https://ipv6.{{.Zone}}/ip</code></pre>
+{{end}}{{end}}  </div>
   <div class="card">
     <h3>cron</h3>
     <p>No client at all, every five minutes:</p>
