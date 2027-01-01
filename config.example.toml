@@ -22,8 +22,9 @@ records = [
   "ipv6 300 IN AAAA 2001:db8::10",
   '@    300 IN CAA  0 issue "letsencrypt.org"',
 ]
-# Extra names nobody may register (a built-in list already covers www,
-# mail, admin, ns1, irc and the like, plus every name used in records).
+# Extra names only IRC admins may register (a built-in list already covers
+# www, mail, admin, ns1, irc and the like). Admins can take these for the
+# network's own machines. Names used in records are refused for everyone.
 reserved = []
 
 [dns]
@@ -66,8 +67,9 @@ perform = [
   # "PRIVMSG NickServ :IDENTIFY hunter2",
   # "MODE dyn +B",
 ]
-# Who may use adel/block/unblock/owner/stats. Hostmask globs, or
-# "account:NAME" if the network has services accounts.
+# Who may use adel/block/unblock/owner/stats, and register reserved names.
+# Hostmask globs, or "account:NAME" if the network has services accounts
+# (safer: anyone can take a nick, but not a NickServ login).
 admins = [
   # "*!*@staff.2600.net",
   # "account:r0d3nt",

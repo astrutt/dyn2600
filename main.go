@@ -140,11 +140,16 @@ func serve(cfg *Config, store *Store) error {
 	defer d.Shutdown()
 	go d.NotifyLoop(ctx.Done())
 
-	reserved := map[string]bool{}
+	// reserved: only an IRC admin may register these. locked: not even an
+	// admin, because the zone's own records already use the name.
+	reserved, locked := map[string]bool{}, map[string]bool{}
 	for _, list := range [][]string{defaultReserved, cfg.Zone.Reserved, d.StaticLabels()} {
 		for _, n := range list {
 			reserved[strings.ToLower(n)] = true
 		}
+	}
+	for _, n := range d.StaticLabels() {
+		locked[strings.ToLower(n)] = true
 	}
 
 	h, err := NewHTTPServer(cfg, store, d)
@@ -161,7 +166,7 @@ func serve(cfg *Config, store *Store) error {
 	log.Printf("http: listening on %s", cfg.HTTP.Listen)
 
 	if cfg.IRC.Enabled {
-		go NewBot(cfg, store, reserved).Run(ctx)
+		go NewBot(cfg, store, reserved, locked).Run(ctx)
 	} else {
 		log.Printf("irc: disabled; register names with: dyn2600 add NAME")
 	}

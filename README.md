@@ -104,7 +104,7 @@ sudo -u dyn2600 dyn2600 block NAME      # remove and prevent re-registration
 sudo -u dyn2600 dyn2600 token NAME      # issue a new token for someone who lost theirs
 ```
 
-CLI changes are picked up by the running service within seconds. IRC admins (see `irc.admins`) get `adel`, `block`, `unblock`, `owner`, `stats`.
+CLI changes are picked up by the running service within seconds. IRC admins (see `irc.admins`) get `adel`, `block`, `unblock`, `owner`, `stats`. They can also `register` a reserved name (the built-in list with `www`, `mail`, `wpm` and the like, and `zone.reserved`) for one of the network's own machines; names used by the zone's records stay refused for everyone, and a name somebody already has stays theirs. `dyn2600 add NAME` on the server checks none of these lists.
 
 **Backup:** `/var/lib/dyn2600/dyn2600.db` (plus `-wal`). `sqlite3 dyn2600.db ".backup out.db"` is safe while running. Tokens are stored as SHA-256 hashes, so a leaked backup does not leak working tokens.
 

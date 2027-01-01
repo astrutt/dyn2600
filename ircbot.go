@@ -20,7 +20,8 @@ import (
 type Bot struct {
 	cfg      *Config
 	store    *Store
-	reserved map[string]bool
+	reserved map[string]bool // only admins may register these
+	locked   map[string]bool // the reserved names that admins cannot register either
 
 	// session state, touched only by the session goroutine
 	nick    string
@@ -51,8 +52,10 @@ type whois struct {
 	then    []func(account string, identified bool)
 }
 
-func NewBot(cfg *Config, store *Store, reserved map[string]bool) *Bot {
-	return &Bot{cfg: cfg, store: store, reserved: reserved, cmdLim: newLimiter(0.5, 6),
+// NewBot makes the bot. Only an admin may register a name in reserved, and
+// not even an admin one in locked: the names the zone's own records use.
+func NewBot(cfg *Config, store *Store, reserved, locked map[string]bool) *Bot {
+	return &Bot{cfg: cfg, store: store, reserved: reserved, locked: locked, cmdLim: newLimiter(0.5, 6),
 		clock: time.Now, chans: map[string]*chanState{}, chanLim: newLimiter(1.0/20, 2), topicLen: 160}
 }
 
@@ -500,7 +503,7 @@ func (b *Bot) command(m ircMsg, account string, identified bool, f []string) {
 		say("  %s <name> <token>   give the name up", teal("delete"))
 		say("📡 Then point any dyndns client at %s/nic/update%sdetails at %s", url, fmtSep, url)
 		if admin {
-			say("🔧 Admin: adel <name> | block <name> | unblock <name> | owner <name> | stats")
+			say("🔧 Admin: adel <name> | block <name> | unblock <name> | owner <name> | stats%sregister also takes reserved names", fmtSep)
 		}
 
 	case "register", "reg", "add", "claim":
@@ -512,7 +515,9 @@ func (b *Bot) command(m ircMsg, account string, identified bool, f []string) {
 			say(markWarn+"Hostnames are for registered %s nicks. Register or identify with NickServ first (/msg NickServ help), then try again.", b.cfg.IRC.Network)
 			return
 		}
-		if b.reserved[n] {
+		// Reserved names keep people from posing as the network's own
+		// machines; an admin may claim one for such a machine.
+		if b.reserved[n] && (!admin || b.locked[n]) {
 			say(markWarn+"%s.%s is reserved. Pick another name.", n, zone)
 			return
 		}
@@ -530,7 +535,11 @@ func (b *Bot) command(m ircMsg, account string, identified bool, f []string) {
 			log.Printf("irc: register %s: %v", n, err)
 			say(markWarn + "Something went wrong on my side. Try again in a minute.")
 		default:
-			log.Printf("irc: %s!%s@%s (account %q) registered %s", m.nick, m.user, m.host, account, n)
+			if b.reserved[n] {
+				log.Printf("irc: admin %s!%s@%s (account %q) registered the reserved name %s", m.nick, m.user, m.host, account, n)
+			} else {
+				log.Printf("irc: %s!%s@%s (account %q) registered %s", m.nick, m.user, m.host, account, n)
+			}
 			say(markOK+"%s is yours. Token: %s", teal(n+"."+zone), token)
 			say("🔑 Keep the token secret; it is shown only once. To set your address now:")
 			say("  curl '%s/nic/update?hostname=%s&password=%s'", url, n, token)

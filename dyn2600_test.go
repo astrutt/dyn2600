@@ -429,7 +429,7 @@ func TestBot(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	bot := NewBot(c, s, map[string]bool{"www": true})
+	bot := NewBot(c, s, map[string]bool{"www": true, "wpm": true, "ipv4": true}, map[string]bool{"ipv4": true})
 	bot.cmdLim = newLimiter(100, 100) // the test talks faster than a person
 	go bot.Run(ctx)
 
@@ -521,6 +521,24 @@ func TestBot(t *testing.T) {
 	if l := f.expect("NOTICE oper"); !strings.Contains(l, "al@home.example") {
 		t.Errorf("owner: %s", l)
 	}
+	// An admin may claim a built-in reserved name, but not one the zone uses.
+	f.msg(alice, "register wpm")
+	if l := f.expect("NOTICE alice"); !strings.Contains(l, "reserved") {
+		t.Errorf("reserved name, non-admin: %s", l)
+	}
+	f.msg("oper!o@staff.2600.net", "register ipv4")
+	if l := f.expect("NOTICE oper"); !strings.Contains(l, "reserved") {
+		t.Errorf("zone's own name, admin: %s", l)
+	}
+	f.msg("oper!o@staff.2600.net", "register wpm")
+	f.expect("NOTICE oper :✔ wpm.dyn.2600.chat is yours. Token: ")
+	f.expect("NOTICE oper :⏳ Names that get no update")
+	if h, _ := s.Get("wpm"); h.OwnerNick != "oper" {
+		t.Errorf("reserved name, admin: %+v", h)
+	}
+	if _, err := s.Get("ipv4"); err != ErrNotFound {
+		t.Error("an admin registered a name the zone uses")
+	}
 	f.msg("oper!o@staff.2600.net", "block bobbox")
 	f.expect("NOTICE oper :bobbox.dyn.2600.chat removed and blocked")
 	if _, err := s.Get("bobbox"); err != ErrNotFound {
@@ -571,7 +589,7 @@ func newSocialBot(t *testing.T, tweak func(*Config)) *socialBot {
 		t.Fatal(err)
 	}
 	sb := &socialBot{t: t, s: testStore(t, c), now: time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)}
-	sb.Bot = NewBot(c, sb.s, map[string]bool{"www": true})
+	sb.Bot = NewBot(c, sb.s, map[string]bool{"www": true}, nil)
 	sb.s.now = func() time.Time { return sb.now }
 	sb.clock = func() time.Time { return sb.now }
 	sb.nick, sb.out, sb.pending = "dyn", make(chan string, 64), map[string]*whois{}
